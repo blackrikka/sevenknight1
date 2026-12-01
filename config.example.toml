@@ -9,14 +9,14 @@ state_dir = "state"
 # 어제까지 N일 종가 평균보다 오늘 가격이 높으면 보유, 낮아지면 매도
 ma_days = 20
 # 매수 후보. 1주 가격이 계좌 예산보다 비싸면 자동으로 건너뜁니다.
-# `python -m autotrader screen` 이 찾아준 5,000원 이하 종목으로 교체하세요.
-# 아래 KODEX 200 은 형식 예시일 뿐이며 5,000원보다 훨씬 비싸 실제로는 매수되지 않습니다.
+# `python -m autotrader screen` 이 찾아준 예산 이하 종목으로 교체하세요.
+# 아래 KODEX 200 은 형식 예시일 뿐이며 계좌 예산(5만 원)보다 비싸 실제로는 매수되지 않습니다.
 universe = [
   { code = "069500", name = "KODEX 200", kind = "etf" },
 ]
 
 [risk]
-max_order_krw = 5000        # 1회 매수 최대 금액
+max_order_krw = 50000       # 1회 매수 최대 금액 (계좌 예산과 같게)
 max_orders_per_day = 1      # 계좌별 하루 주문 횟수 (수수료 방어)
 stop_loss_pct = 0.07        # 평단 대비 -7% 면 매도
 trading_start = "09:10"     # 장 시작 직후 변동성 회피
@@ -24,7 +24,7 @@ trading_end = "15:10"       # 동시호가(15:20~) 전
 
 [screen]
 # `python -m autotrader screen` 의 후보 기준
-max_price_krw = 5000
+max_price_krw = 50000         # 계좌 예산(5만 원) 이하 종목만
 markets = ["etf", "kospi", "kosdaq"]
 # 싼 ETF 는 인버스·레버리지가 많다. 매일 비율을 맞추는 구조라 오래 들고 있으면 손실이 커지기 쉬워 기본 제외
 exclude_keywords = ["레버리지", "인버스", "2X", "곱버스", "스팩"]
@@ -48,14 +48,14 @@ max_headlines = 15
 # 비워두면 RSS 수집 안 함. {name} {code} 치환됨
 rss_url_template = "https://news.google.com/rss/search?q={name}&hl=ko&gl=KR&ceid=KR:ko"
 
-# 두 계좌 합계 10,000원
+# 두 계좌 합계 100,000원
 [accounts.kiwoom]
 broker = "kiwoom"
 enabled = true
-budget_krw = 5000
+budget_krw = 50000
 server = "mock"               # mock: 키움 모의투자 서버, real: 실계좌
 
 [accounts.toss]
 broker = "toss"
 enabled = true
-budget_krw = 5000             # 토스 실주문은 아직 미구현 → paper 모드에서만 동작
+budget_krw = 50000            # 토스 실주문은 아직 미구현 → paper 모드에서만 동작
