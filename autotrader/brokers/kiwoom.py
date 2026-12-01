@@ -116,7 +116,7 @@ class KiwoomBroker:
                 result[code] = Position(code=code, qty=qty, avg_price=float(_num(row.get("pur_pric"))))
         return result
 
-    def market_order(self, side: str, code: str, qty: int, ref_price: int) -> OrderResult:
+    def market_order(self, side: str, code: str, qty: int, ref_price: int, client_id: str = "") -> OrderResult:
         api_id = {"buy": "kt10000", "sell": "kt10001"}[side]
         data = self.client.call(
             "/api/dostk/ordr",

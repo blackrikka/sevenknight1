@@ -1,7 +1,7 @@
 """사용법:
     python -m autotrader run        # 하루치 판단 1회 (cron 으로 장중 하루 1번)
     python -m autotrader status     # paper 계좌 잔고·수익률
-    python -m autotrader check      # 키움 API 연결/응답 확인 (주문 없음)
+    python -m autotrader check      # 키움·토스 API 연결/응답 확인 (주문 없음). 통과해야 실주문 잠금이 풀림
     python -m autotrader screen     # 1주 5,000원 이하 매수 후보 찾기 (주문 없음)
     python -m autotrader stop       # 킬스위치 ON: 모든 주문 중단
     python -m autotrader resume     # 킬스위치 OFF
@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from autotrader.brokers.base import BrokerError
-from autotrader.brokers.kiwoom import KiwoomClient
+from autotrader.brokers.kiwoom import KiwoomBroker, KiwoomClient
 from autotrader.brokers.paper import PaperBroker
+from autotrader.brokers.toss import TossBroker, TossClient
 from autotrader.config import ConfigError, load_config
 from autotrader.engine import build_runtime, run_cycle
 from autotrader.risk import kill_switch_path
@@ -62,6 +64,9 @@ def main(argv: list[str] | None = None) -> int:
 def print_status(cfg) -> None:
     kinds = {a.code: a.kind for a in cfg.strategy.universe}
     for acct in cfg.accounts:
+        if cfg.account_mode(acct) == "live":
+            print(f"[{acct.name}] 실계좌: 잔고는 {acct.broker} 앱에서 확인하세요 (주문 기록은 state/events.jsonl)")
+            continue
         b = PaperBroker(acct.name, cfg.state_dir, acct.budget_krw, cfg.costs, kinds)
         positions = b.positions()
         cost = sum(p.qty * p.avg_price for p in positions.values())
@@ -96,11 +101,38 @@ def run_screen(cfg) -> None:
 
 
 def run_check(cfg) -> None:
-    client = kiwoom_client(cfg)
-    print(f"키움 서버: {client.base}")
-    for asset in cfg.strategy.universe:
-        print(f"  {asset.code} {asset.name}: {client.price(asset.code):,}원")
-    print(f"  주문가능금액: {client.call('/api/dostk/acnt', 'kt00001', {'qry_tp': '3'}).get('ord_alow_amt')}")
+    """주문 없이 읽기 전용 호출만 해서 응답을 해석할 수 있는지 확인한다. 통과하면 실주문 잠금이 풀린다."""
+    enabled = [a for a in cfg.accounts if a.enabled]
+    codes = {a.code for a in cfg.strategy.universe}
+
+    def mark(acct) -> None:
+        marker = cfg.verified_marker(acct)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(datetime.now(KST).isoformat(timespec="seconds"), encoding="utf-8")
+        print(f"  → 통과: {marker.name} 표식을 만들었습니다 (이 계좌의 실주문 잠금 해제)")
+
+    kiwoom_accts = [a for a in enabled if a.broker == "kiwoom"]
+    if kiwoom_accts:
+        client = kiwoom_client(cfg)
+        print(f"[키움] 서버: {client.base}")
+        for asset in cfg.strategy.universe:
+            print(f"  {asset.code} {asset.name}: {client.price(asset.code):,}원")
+        broker = KiwoomBroker(kiwoom_accts[0].name, client)
+        print(f"  주문가능금액: {broker.cash():,}원")
+        held = broker.positions()
+        print(f"  보유 종목 {len(held)}개: {', '.join(f'{c} {p.qty}주' for c, p in held.items()) or '-'}")
+        mark(kiwoom_accts[0])
+
+    for acct in (a for a in enabled if a.broker == "toss"):
+        client = TossClient(cfg.secret("TOSS_CLIENT_ID"), cfg.secret("TOSS_CLIENT_SECRET"),
+                            account_seq=cfg.env.get("TOSS_ACCOUNT_SEQ", "") or os.environ.get("TOSS_ACCOUNT_SEQ", ""))
+        print(f"[토스] {acct.name}")
+        print(f"  계좌(accountSeq): {client.account_seq()}")
+        broker = TossBroker(acct.name, client, acct.budget_krw, codes)
+        held = broker.positions()
+        print(f"  보유 종목 {len(held)}개: {', '.join(f'{c} {p.qty}주' for c, p in held.items()) or '-'}")
+        print(f"  전략이 쓸 수 있는 돈(예산 − 전략 종목 보유 원가): {broker.cash():,}원")
+        mark(acct)
 
 
 if __name__ == "__main__":

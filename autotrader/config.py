@@ -75,6 +75,7 @@ class AccountConfig:
     enabled: bool
     budget_krw: int
     server: str = "mock"  # kiwoom 전용: "mock" | "real"
+    mode: str = ""  # "" 이면 전역 mode 를 따른다. "paper" | "live" 로 계좌별 덮어쓰기
 
 
 @dataclass(frozen=True)
@@ -98,10 +99,19 @@ class Config:
     def has_secret(self, key: str) -> bool:
         return bool(self.env.get(key) or os.environ.get(key))
 
+    def account_mode(self, acct: "AccountConfig") -> str:
+        return acct.mode or self.mode
+
+    def server_of(self, acct: "AccountConfig") -> str:
+        return acct.server if acct.broker == "kiwoom" else "real"
+
+    def verified_marker(self, acct: "AccountConfig") -> Path:
+        return self.state_dir / f"verified_{acct.broker}_{self.server_of(acct)}"
+
     @property
     def live_confirmed(self) -> bool:
         confirm = self.env.get(LIVE_CONFIRM_ENV) or os.environ.get(LIVE_CONFIRM_ENV)
-        return self.mode == "live" and confirm == LIVE_CONFIRM_VALUE
+        return confirm == LIVE_CONFIRM_VALUE
 
 
 def read_dotenv(path: Path) -> dict[str, str]:
@@ -143,12 +153,15 @@ def load_config(path: Path, dotenv: Path | None = None) -> Config:
             enabled=a.get("enabled", True),
             budget_krw=int(a["budget_krw"]),
             server=a.get("server", "mock"),
+            mode=a.get("mode", ""),
         )
         for name, a in raw.get("accounts", {}).items()
     )
     for a in accounts:
         if a.broker not in ("kiwoom", "toss"):
             raise ConfigError(f"accounts.{a.name}.broker 는 'kiwoom' 또는 'toss' 여야 합니다")
+        if a.mode not in ("", "paper", "live"):
+            raise ConfigError(f"accounts.{a.name}.mode 는 'paper' 또는 'live' 여야 합니다")
         if a.server not in ("mock", "real"):
             raise ConfigError(f"accounts.{a.name}.server 는 'mock' 또는 'real' 이어야 합니다")
 

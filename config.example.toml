@@ -1,7 +1,8 @@
 # cp config.example.toml config.toml 후 수정하세요.
 
 # paper: 실제 시세 + 가상 돈 (기본, 권장)
-# live : 실제 주문. AUTOTRADER_LIVE_CONFIRM=yes-i-accept-the-risk 환경변수도 있어야 실행됨
+# live : 실제 주문. AUTOTRADER_LIVE_CONFIRM=yes-i-accept-the-risk 환경변수와 `check` 통과가 있어야 실행됨
+#        계좌별로 [accounts.*] 의 mode 로 덮어쓸 수 있음
 mode = "paper"
 state_dir = "state"
 
@@ -54,8 +55,10 @@ broker = "kiwoom"
 enabled = true
 budget_krw = 50000
 server = "mock"               # mock: 키움 모의투자 서버, real: 실계좌
+# mode = "live"               # 이 계좌만 실주문으로 덮어쓰기 (없으면 위의 전역 mode 를 따름)
 
 [accounts.toss]
 broker = "toss"
 enabled = true
-budget_krw = 50000            # 토스 실주문은 아직 미구현 → paper 모드에서만 동작
+budget_krw = 50000
+# mode = "live"               # 토스 실주문: check 통과 후에만 열림. 응답 필드명 미확인이라 작은 금액으로 먼저 시험

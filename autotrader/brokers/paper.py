@@ -26,7 +26,7 @@ class PaperBroker:
             for code, p in self.store.load()["positions"].items()
         }
 
-    def market_order(self, side: str, code: str, qty: int, ref_price: int) -> OrderResult:
+    def market_order(self, side: str, code: str, qty: int, ref_price: int, client_id: str = "") -> OrderResult:
         if qty <= 0:
             raise BrokerError("수량은 1 이상이어야 합니다")
         state = self.store.load()

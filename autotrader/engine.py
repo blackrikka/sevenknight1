@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +14,7 @@ from autotrader import risk
 from autotrader.brokers.base import Broker, BrokerError, QuoteSource
 from autotrader.brokers.kiwoom import KiwoomBroker, KiwoomClient
 from autotrader.brokers.paper import PaperBroker
-from autotrader.brokers.toss import TossBroker
+from autotrader.brokers.toss import TossBroker, TossClient
 from autotrader.config import LIVE_CONFIRM_ENV, LIVE_CONFIRM_VALUE, Config, ConfigError
 from autotrader.jev import JevGate, make_client
 from autotrader.store import DailyCounter, PriceHistory
@@ -31,27 +32,37 @@ class Runtime:
 
 
 def build_runtime(cfg: Config, base_dir: Path) -> Runtime:
-    if cfg.mode == "live" and not cfg.live_confirmed:
+    enabled = [a for a in cfg.accounts if a.enabled]
+    live = [a for a in enabled if cfg.account_mode(a) == "live"]
+    if live and not cfg.live_confirmed:
         raise ConfigError(
-            f"mode=live 는 환경변수 {LIVE_CONFIRM_ENV}={LIVE_CONFIRM_VALUE} 가 있어야 실행됩니다. "
+            f"실주문 계좌({', '.join(a.name for a in live)})가 있어 환경변수 {LIVE_CONFIRM_ENV}={LIVE_CONFIRM_VALUE} 가 필요합니다. "
             "실제 돈이 나갑니다."
         )
-    kiwoom_accounts = [a for a in cfg.accounts if a.broker == "kiwoom" and a.enabled]
+    for a in live:  # 응답 형식을 한 번도 확인하지 못한 API 로는 실주문을 보내지 않는다
+        if not cfg.verified_marker(a).exists():
+            raise ConfigError(
+                f"[{a.name}] 실주문 전에 `python -m autotrader check` 가 통과해야 합니다 "
+                f"({cfg.verified_marker(a).name} 표식이 없음)"
+            )
+
+    kiwoom_accounts = [a for a in enabled if a.broker == "kiwoom"]
     server = kiwoom_accounts[0].server if kiwoom_accounts else "mock"
-    # 시세는 두 계좌 모두 키움 API 에서 가져온다 (토스 시세 API 는 아직 미구현)
+    # 시세는 두 계좌 모두 키움 API 에서 가져온다 (토스 시세 API 는 쓰지 않는다)
     kiwoom = KiwoomClient(cfg.secret("KIWOOM_APPKEY"), cfg.secret("KIWOOM_SECRETKEY"), server=server)
 
+    codes = {a.code for a in cfg.strategy.universe}
     kinds = {a.code: a.kind for a in cfg.strategy.universe}
     brokers: dict[str, Broker] = {}
-    for acct in cfg.accounts:
-        if not acct.enabled:
-            continue
-        if cfg.mode == "paper":
+    for acct in enabled:
+        if cfg.account_mode(acct) == "paper":
             brokers[acct.name] = PaperBroker(acct.name, cfg.state_dir, acct.budget_krw, cfg.costs, kinds)
         elif acct.broker == "kiwoom":
             brokers[acct.name] = KiwoomBroker(acct.name, kiwoom)
         else:
-            brokers[acct.name] = TossBroker(acct.name, cfg.secret("TOSS_CLIENT_ID"), cfg.secret("TOSS_CLIENT_SECRET"))
+            toss = TossClient(cfg.secret("TOSS_CLIENT_ID"), cfg.secret("TOSS_CLIENT_SECRET"),
+                              account_seq=cfg.env.get("TOSS_ACCOUNT_SEQ", "") or os.environ.get("TOSS_ACCOUNT_SEQ", ""))
+            brokers[acct.name] = TossBroker(acct.name, toss, acct.budget_krw, codes)
 
     jev_client = make_client(cfg.secret("TYPESAFE_API_KEY")) if cfg.jev.enabled and cfg.has_secret("TYPESAFE_API_KEY") else None
     if cfg.jev.enabled and jev_client is None:
@@ -67,7 +78,7 @@ def run_cycle(cfg: Config, rt: Runtime, now: datetime) -> list[dict]:
     events: list[dict] = []
 
     def emit(**event) -> None:
-        event = {"time": now.isoformat(timespec="seconds"), "mode": cfg.mode, **event}
+        event = {"time": now.isoformat(timespec="seconds"), **event}
         events.append(event)
         log.info(json.dumps(event, ensure_ascii=False))
 
@@ -95,11 +106,11 @@ def run_cycle(cfg: Config, rt: Runtime, now: datetime) -> list[dict]:
         broker = rt.brokers.get(acct.name)
         if broker is None:
             continue
+        mode = cfg.account_mode(acct)
         try:
-            cash, positions = broker.cash(), broker.positions()
-            for code in positions:
-                if code not in prices:
-                    prices[code] = rt.quotes.price(code)
+            cash = broker.cash()
+            # 사용자가 직접 산 다른 종목은 건드리지 않는다: 전략 종목 목록에 있는 보유분만 관리한다
+            positions = {c: p for c, p in broker.positions().items() if c in by_code}
             decision = decide(
                 universe=cfg.strategy.universe,
                 prices=prices,
@@ -111,7 +122,7 @@ def run_cycle(cfg: Config, rt: Runtime, now: datetime) -> list[dict]:
                 risk=cfg.risk,
                 costs=cfg.costs,
             )
-            emit(event="decision", account=acct.name, cash=cash, action=decision.action, code=decision.code,
+            emit(event="decision", account=acct.name, mode=mode, cash=cash, action=decision.action, code=decision.code,
                  qty=decision.qty, price=decision.price, reason=decision.reason)
             if decision.action == "hold":
                 continue
@@ -124,15 +135,18 @@ def run_cycle(cfg: Config, rt: Runtime, now: datetime) -> list[dict]:
 
             blocked = risk.check(
                 decision, account=acct.name, now=now, risk=cfg.risk, counter=counter,
-                state_dir=cfg.state_dir, allowed_codes=set(by_code) | set(positions),
+                state_dir=cfg.state_dir, allowed_codes=set(by_code),
             )
             if blocked:
                 emit(event="blocked", account=acct.name, reason=blocked)
                 continue
 
-            result = broker.market_order(decision.action, decision.code, decision.qty, decision.price)
+            # 접수 여부가 불확실한 실패(타임아웃 등) 뒤에 같은 날 다시 주문하지 않도록 보내기 전에 횟수를 올린다.
+            # clientOrderId 는 같은 날 같은 주문이 중복 접수되는 것을 증권사 쪽에서도 막아 준다.
             counter.incr(date, f"orders:{acct.name}")
-            emit(event="order", account=acct.name, side=result.side, code=result.code, qty=result.qty,
+            client_id = f"{date}-{acct.name}-{decision.action}-{decision.code}"
+            result = broker.market_order(decision.action, decision.code, decision.qty, decision.price, client_id=client_id)
+            emit(event="order", account=acct.name, mode=mode, side=result.side, code=result.code, qty=result.qty,
                  ref_price=result.ref_price, order_id=result.order_id, fee=result.fee, tax=result.tax)
         except (BrokerError, NotImplementedError) as e:
             emit(event="account_error", account=acct.name, error=str(e))

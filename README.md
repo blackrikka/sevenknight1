@@ -39,7 +39,7 @@
 
 예약 작업이 평일 한국시간 07:51에 새 Claude 세션을 열어 ETF 관련 뉴스를 검색하고 분석한다. 결과는 휴대폰 알림과 Claude 앱의 세션 목록에서 본다.
 지침은 `briefing/PROMPT.md` 에 있다. 브리핑은 **정보 제공용**이고 주문은 내지 않는다.
-실제 거래는 키움·토스 앱에서 사용자가 직접 한다. 자동 주문 경로(키움 모의투자 → 실계좌)는 아래 "시작하기" 순서로 검증한 뒤에만 연다.
+자동 매수·매도는 별도의 매매 봇(`python -m autotrader run`)이 한다. 켜는 순서는 아래 "자동 매매 켜기"에 있다.
 
 ## 구조
 
@@ -62,7 +62,7 @@ cron (평일 장중 1회)
 | `autotrader/jev.py` | TypeSafe Jev 로 뉴스 악재 판단 (매수 거부권만 가짐) |
 | `autotrader/screener.py` | 예산 이하 매수 후보 검색 (주문 없음) |
 | `autotrader/brokers/kiwoom.py` | 키움 REST API (모의투자/실계좌) |
-| `autotrader/brokers/toss.py` | 토스증권 자리. **실주문 미구현** (아래 참고) |
+| `autotrader/brokers/toss.py` | 토스증권 Open API (토큰·계좌·보유종목·주문). 응답 필드명은 공식 문서로 미확인 |
 | `autotrader/brokers/paper.py` | 모의 체결 (수수료·매도세 반영) |
 
 ### Jev 를 쓰는 방식
@@ -78,11 +78,11 @@ cron (평일 장중 1회)
 
 | 항목 | 상태 |
 |---|---|
-| 전략, 리스크, 모의 체결, 엔진, 종목 검색 | 단위 테스트 17개 통과 (`python -m unittest discover -s tests`) |
+| 전략, 리스크, 모의 체결, 엔진, 종목 검색 | 단위 테스트 28개 통과 (`python -m unittest discover -s tests`) |
 | Jev 연동 | 실제 `typesafe-sdk` 0.7.5 에 모의 전송을 넣어 요청·응답 형식 확인 |
 | 키움 종목 리스트(ka10099) | 응답 필드명(`code`, `name`, `lastPrice`, `listCount`, `orderWarning`, `auditInfo`)이 공식 문서로 확인되지 않았다. `screen` 결과가 비정상(전부 "가격 정보 없음" 등)이면 필드명부터 확인할 것 |
 | 키움 REST | api-id 와 필드명은 키움 REST 문서 기준으로 작성. **이 코드를 만든 환경에서는 공식 문서에 접속하지 못해 재확인하지 못했다.** 모의투자 서버에서 `check` 명령으로 꼭 먼저 확인할 것 |
-| 토스증권 | 2026년에 개인용 Open API(REST, OAuth2, 허용 IP 등록)가 열렸다고 알려져 있다. 공식 스펙을 확인할 수 없어 **실주문은 일부러 구현하지 않았다.** 토스 계좌는 paper 모드에서만 동작한다 |
+| 토스증권 | 경로(`/oauth2/token`, `/api/v1/accounts`, `/api/v1/holdings`, `/api/v1/orders`)와 헤더(`X-Tossinvest-Account`)는 공식 가이드를 요약한 자료로 확인했다. **공식 문서 사이트에는 접속하지 못해 응답 필드명은 확인하지 못했다.** 그래서 보유종목을 해석하지 못하면 "없음"으로 넘기지 않고 오류를 내며, `check` 를 통과하기 전에는 실주문이 열리지 않는다. 주문 가능 금액 조회 경로는 못 찾아 "예산 − 전략 종목 보유 원가"로 계산한다 |
 
 ## 시작하기
 
@@ -103,22 +103,35 @@ cp .env.example .env                 # 키 입력
    - 오늘 거래대금 3억 원 이상
 
    결과는 `state/screen_universe.toml` 에 저장된다. 목록을 직접 보고 고른 다음 `config.toml` 의 `universe` 에 붙여 넣는다. 기준은 `[screen]` 에서 바꿀 수 있다. 예시로 들어 있는 KODEX 200 은 형식만 보여주는 것이다 (실제 가격은 5만 원보다 훨씬 높다).
-4. **모의 매매 (최소 1~2개월)**: `mode = "paper"` 로 두고 cron 에 등록한다.
-   ```cron
-   # 평일 14:30 KST (서버 시간대가 KST 일 때)
-   30 14 * * 1-5 cd /path/to/sevenknight1 && .venv/bin/python -m autotrader run >> state/cron.log 2>&1
-   ```
-   결과는 `python -m autotrader status` 와 `state/events.jsonl` 에서 본다.
-5. **키움 모의투자 서버로 실주문 경로 시험**: `mode = "live"`, `server = "mock"`, `.env` 에 `AUTOTRADER_LIVE_CONFIRM=yes-i-accept-the-risk` 를 넣는다.
-6. **실계좌**: 4~5단계에서 납득할 만한 기록이 쌓였을 때만 `server = "real"` 로 바꾼다.
+4. **모의 매매 (권장: 1~2개월)**: `mode = "paper"` 로 두고 매일 자동 실행을 등록한다.
+   - Windows: `tools\schedule\register_trading.bat` 을 더블클릭하면 평일 09:30 에 실행된다. 해제는 `unregister_trading.bat`.
+   - 리눅스·맥(cron): `30 9 * * 1-5 cd /path/to/sevenknight1 && .venv/bin/python -m autotrader run >> state/cron.log 2>&1`
 
-토스를 실계좌로 쓰려면 토스증권 WTS > 설정 > Open API 에서 키를 발급받는다. 그다음 공식 문서를 보며
-`autotrader/brokers/toss.py` 의 `cash`, `positions`, `market_order` 를 채운다.
+   결과는 `python -m autotrader status` 와 `state/events.jsonl` 에서 본다.
+
+## 자동 매매 켜기 (키움·토스 둘 다 자동 매수·매도)
+
+두 계좌는 같은 전략과 같은 안전장치로 움직인다. 켜는 순서는 아래와 같고, **계좌별로 따로 켤 수 있다.**
+
+1. `.env` 에 `KIWOOM_APPKEY`, `KIWOOM_SECRETKEY`, `TOSS_CLIENT_ID`, `TOSS_CLIENT_SECRET` 을 넣는다. 토스 계좌가 둘 이상이면 `TOSS_ACCOUNT_SEQ` 도 넣는다. 두 증권사 모두 **봇을 돌리는 PC의 공인 IP 를 등록**해야 한다.
+2. `python -m autotrader check` 를 실행한다. 주문 없이 읽기 전용 호출만 하고, 응답을 해석할 수 있으면 `state/verified_*` 표식을 만든다. 이 표식이 없으면 실주문은 시작되지 않는다. **처음 실행할 때 출력(보유 종목, 금액)이 앱 화면과 같은지 눈으로 꼭 확인한다.**
+3. `.env` 에 `AUTOTRADER_LIVE_CONFIRM=yes-i-accept-the-risk` 를 넣는다.
+4. `config.toml` 에서 켤 계좌에 `mode = "live"` 를 넣는다. 계좌별로 덮어쓰므로, 키움만 먼저 켜고 토스는 `paper` 로 두어도 된다.
+   ```toml
+   [accounts.kiwoom]
+   mode = "live"
+   server = "mock"   # 키움 모의투자 서버. 실계좌는 "real"
+   ```
+5. 첫 실주문은 작은 금액으로 시험한다. 계좌의 `budget_krw` 를 먼저 1만 원 정도로 낮추고 한두 번 체결을 확인한 뒤 올린다.
+6. 매일 자동 실행(`register_trading.bat` 또는 cron)을 켜 둔다. 급하면 `python -m autotrader stop`.
 
 ## 안전장치
 
 - `python -m autotrader stop`: 킬스위치. 이후 모든 주문이 막힌다 (`resume` 으로 해제).
-- live 모드는 환경변수 확인 문구가 없으면 실행되지 않는다.
+- 실주문 계좌가 있으면 환경변수 확인 문구가 없을 때, 그리고 `check` 를 통과하지 못했을 때 실행되지 않는다.
+- 전략 종목(`universe`)에 없는 보유 종목은 손대지 않는다. 사용자가 직접 산 종목이 손절 조건에 걸려 팔리는 일이 없다.
+- 주문을 보내기 **전에** 그날 주문 횟수를 올린다. 타임아웃처럼 접수 여부가 불확실한 오류가 나도 같은 날 다시 주문하지 않는다. 주문에는 `clientOrderId`(날짜-계좌-방향-종목)가 붙어 같은 주문이 중복 접수되는 것도 막는다.
+- 주문 응답에서 주문번호를 못 찾으면 성공으로 처리하지 않고 오류로 남긴다.
 - 1회 매수 한도, 계좌별 하루 주문 1회, 거래 시간(09:10~15:10, 평일), 허용 종목 목록, 계좌 예산 상한을 둔다.
 - 키와 상태 파일(`.env`, `config.toml`, `state/`)은 `.gitignore` 로 커밋에서 제외된다.
 
