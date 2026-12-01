@@ -238,7 +238,7 @@ class EngineTest(unittest.TestCase):
 
         orders = [e for e in events if e["event"] == "order"]
         self.assertEqual(sorted(e["account"] for e in orders), ["kiwoom", "toss"])
-        self.assertEqual(brokers["kiwoom"].positions()["111111"].qty, 4)
+        self.assertEqual(brokers["kiwoom"].positions()["111111"].qty, 45)  # 5만 원 / (1,100원 + 수수료)
         self.assertTrue((cfg.state_dir / "events.jsonl").exists())
 
         # 같은 날 다시 돌려도 보유 중이라 추가 매수 없음
